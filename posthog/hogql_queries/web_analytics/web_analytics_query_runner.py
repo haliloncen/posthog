@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.core.cache import cache
 
+import structlog
+
 from posthog.schema import (
     ActionConversionGoal,
     CustomEventConversionGoal,
@@ -493,6 +495,80 @@ WHERE
     def get_cache_key(self) -> str:
         original = super().get_cache_key()
         return f"{original}_{self.team.path_cleaning_filters}"
+
+    @cached_property
+    def web_analytics_date_range(self) -> Optional[tuple[datetime, datetime]]:
+        if not (
+            self.modifiers
+            and self.modifiers.useWebAnalyticsPreAggregatedTables
+            and self.team.web_analytics_pre_aggregated_tables_enabled
+        ):
+            return None
+
+        cache_key = self._web_analytics_date_range_cache_key()
+        cached_result = get_safe_cache(cache_key)
+        if cached_result:
+            return (datetime.fromisoformat(cached_result["min_date"]), datetime.fromisoformat(cached_result["max_date"]))
+
+        try:
+            # Import here to avoid circular imports and only when needed
+            from posthog.hogql_queries.web_analytics.pre_aggregated.query_builder import get_stats_table
+
+            use_v2_tables = getattr(self, "use_v2_tables", False)
+            table_name = get_stats_table(use_v2_tables)
+
+            query = parse_select(
+                """
+                SELECT
+                    min(period_bucket) as min_date,
+                    max(period_bucket) as max_date
+                FROM {table}
+                WHERE team_id = {team_id}
+                """,
+                placeholders={
+                    "table": ast.Field(chain=[table_name]),
+                    "team_id": ast.Constant(value=self.team.pk),
+                },
+            )
+
+            with self.timings.measure("web_analytics_date_range_query"):
+                response = execute_hogql_query(
+                    query_type="web_analytics_date_range_query",
+                    query=query,
+                    team=self.team,
+                    timings=self.timings,
+                    limit_context=self.limit_context,
+                )
+
+            if not response.results or not response.results[0] or not response.results[0][0]:
+                return None
+
+            min_date, max_date = response.results[0]
+            if min_date and max_date:
+                result = (min_date, max_date)
+                # Cache result for 1 hour to avoid frequent queries
+                cache.set(
+                    cache_key,
+                    {
+                        "min_date": min_date.isoformat(),
+                        "max_date": max_date.isoformat(),
+                    },
+                    3600,  # 1 hour cache
+                )
+                return result
+
+        except Exception as e:
+            # Log error but don't fail the whole query
+            logger = structlog.get_logger(__name__)
+            logger.warning("Failed to get web analytics date range", error=str(e), team_id=self.team.pk)
+
+        return None
+
+    def _web_analytics_date_range_cache_key(self) -> str:
+        use_v2_tables = getattr(self, "use_v2_tables", False)
+        return generate_cache_key(
+            f"web_analytics_date_range_{self.team.pk}_{use_v2_tables}_{self.team.timezone}"
+        )
 
     @cached_property
     def events_session_property(self):
