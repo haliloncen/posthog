@@ -123,10 +123,22 @@ class TestWebAnalyticsDateRange(ClickhouseTestMixin, APIBaseTest):
     def _create_web_overview_query_runner(self, modifiers=None, use_v2_tables=False):
         query = WebOverviewQuery(
             dateRange=DateRange(date_from="2023-12-01", date_to="2023-12-31"),
+            properties=[],
         )
         runner = WebOverviewQueryRunner(team=self.team, query=query, modifiers=modifiers, use_v2_tables=use_v2_tables)
         return runner
 
+    def _setup_web_analytics_enabled_team(self):
+        modifiers = HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True)
+        self.team.web_analytics_pre_aggregated_tables_enabled = True
+        self.team.save()
+        return modifiers
+
+    def _create_mock_query_response(self, min_date, max_date):
+        class MockResponse:
+            results = [[min_date, max_date]]
+
+        return MockResponse()
     def test_web_analytics_date_range_returns_none_when_disabled(self):
         runner = self._create_web_overview_query_runner()
         result = runner.web_analytics_date_range
@@ -136,7 +148,6 @@ class TestWebAnalyticsDateRange(ClickhouseTestMixin, APIBaseTest):
         modifiers = HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True)
         runner = self._create_web_overview_query_runner(modifiers=modifiers)
 
-        # Ensure team doesn't have pre-aggregated tables enabled
         self.team.web_analytics_pre_aggregated_tables_enabled = False
         self.team.save()
 
@@ -152,9 +163,11 @@ class TestWebAnalyticsDateRange(ClickhouseTestMixin, APIBaseTest):
 
         # Create second team and runner
         from posthog.models import Team
+
         team2 = Team.objects.create(organization=self.organization)
         query = WebOverviewQuery(
             dateRange=DateRange(date_from="2023-12-01", date_to="2023-12-31"),
+            properties=[],
         )
         runner2 = WebOverviewQueryRunner(team=team2, query=query, modifiers=modifiers)
         key2 = runner2._web_analytics_date_range_cache_key()
@@ -188,99 +201,62 @@ class TestWebAnalyticsDateRange(ClickhouseTestMixin, APIBaseTest):
 
         self.assertNotEqual(key1, key2)
 
-    @patch('posthog.hogql_queries.web_analytics.web_analytics_query_runner.execute_hogql_query')
-    @patch('posthog.hogql_queries.web_analytics.web_analytics_query_runner.get_safe_cache')
-    @patch('posthog.hogql_queries.web_analytics.web_analytics_query_runner.cache.set')
+    @patch("posthog.hogql_queries.web_analytics.web_analytics_query_runner.execute_hogql_query")
+    @patch("posthog.hogql_queries.web_analytics.web_analytics_query_runner.get_safe_cache")
+    @patch("posthog.hogql_queries.web_analytics.web_analytics_query_runner.cache.set")
     def test_web_analytics_date_range_queries_and_caches(self, mock_cache_set, mock_get_cache, mock_execute_query):
-        # Setup
-        modifiers = HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True)
-        self.team.web_analytics_pre_aggregated_tables_enabled = True
-        self.team.save()
-
-        # Mock cache miss
+        modifiers = self._setup_web_analytics_enabled_team()
         mock_get_cache.return_value = None
 
-        # Mock query response
         min_date = datetime(2023, 11, 1)
         max_date = datetime(2023, 12, 31)
+        mock_execute_query.return_value = self._create_mock_query_response(min_date, max_date)
 
-        class MockResponse:
-            results = [[min_date, max_date]]
-
-        mock_execute_query.return_value = MockResponse()
-
-        # Execute
         runner = self._create_web_overview_query_runner(modifiers=modifiers)
         result = runner.web_analytics_date_range
-
-        # Assertions
         self.assertIsNotNone(result)
         self.assertEqual(result, (min_date, max_date))
         mock_execute_query.assert_called_once()
         mock_cache_set.assert_called_once()
 
-        # Verify cache was set with correct data
         cache_call = mock_cache_set.call_args
         self.assertEqual(cache_call[0][1]["min_date"], min_date.isoformat())
         self.assertEqual(cache_call[0][1]["max_date"], max_date.isoformat())
-        self.assertEqual(cache_call[0][2], 3600)  # 1 hour cache
+        self.assertEqual(cache_call[0][2], 1800)  # 30 minutes cache
 
-    @patch('posthog.hogql_queries.web_analytics.web_analytics_query_runner.get_safe_cache')
+    @patch("posthog.hogql_queries.web_analytics.web_analytics_query_runner.get_safe_cache")
     def test_web_analytics_date_range_uses_cache_when_available(self, mock_get_cache):
-        # Setup
-        modifiers = HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True)
-        self.team.web_analytics_pre_aggregated_tables_enabled = True
-        self.team.save()
-
-        # Mock cache hit
+        modifiers = self._setup_web_analytics_enabled_team()
         cached_data = {
             "min_date": "2023-11-01T00:00:00",
             "max_date": "2023-12-31T23:59:59",
         }
         mock_get_cache.return_value = cached_data
 
-        # Execute
         runner = self._create_web_overview_query_runner(modifiers=modifiers)
         result = runner.web_analytics_date_range
-
-        # Assertions
         self.assertIsNotNone(result)
         self.assertEqual(result[0], datetime.fromisoformat(cached_data["min_date"]))
         self.assertEqual(result[1], datetime.fromisoformat(cached_data["max_date"]))
 
-    @patch('posthog.hogql_queries.web_analytics.web_analytics_query_runner.execute_hogql_query')
+    @patch("posthog.hogql_queries.web_analytics.web_analytics_query_runner.execute_hogql_query")
     def test_web_analytics_date_range_handles_query_errors(self, mock_execute_query):
-        # Setup
-        modifiers = HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True)
-        self.team.web_analytics_pre_aggregated_tables_enabled = True
-        self.team.save()
-
-        # Mock query error
+        modifiers = self._setup_web_analytics_enabled_team()
         mock_execute_query.side_effect = Exception("Database error")
 
-        # Execute
         runner = self._create_web_overview_query_runner(modifiers=modifiers)
         result = runner.web_analytics_date_range
 
-        # Should return None and not raise exception
         self.assertIsNone(result)
 
-    @patch('posthog.hogql_queries.web_analytics.web_analytics_query_runner.execute_hogql_query')
+    @patch("posthog.hogql_queries.web_analytics.web_analytics_query_runner.execute_hogql_query")
     def test_web_analytics_date_range_handles_empty_results(self, mock_execute_query):
-        # Setup
-        modifiers = HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True)
-        self.team.web_analytics_pre_aggregated_tables_enabled = True
-        self.team.save()
-
-        # Mock empty response
+        modifiers = self._setup_web_analytics_enabled_team()
         class MockResponse:
             results = []
 
         mock_execute_query.return_value = MockResponse()
 
-        # Execute
         runner = self._create_web_overview_query_runner(modifiers=modifiers)
         result = runner.web_analytics_date_range
-
-        # Should return None
         self.assertIsNone(result)

@@ -498,77 +498,101 @@ WHERE
 
     @cached_property
     def web_analytics_date_range(self) -> Optional[tuple[datetime, datetime]]:
-        if not (
+        if not self._should_use_web_analytics_tables():
+            return None
+
+        cached_result = self._get_cached_date_range()
+        if cached_result:
+            return cached_result
+
+        try:
+            return self._query_and_cache_date_range()
+        except Exception as e:
+            self._log_date_range_error(e)
+            return None
+
+    def _should_use_web_analytics_tables(self) -> bool:
+        return (
             self.modifiers
             and self.modifiers.useWebAnalyticsPreAggregatedTables
             and self.team.web_analytics_pre_aggregated_tables_enabled
-        ):
-            return None
+        )
 
+    def _get_cached_date_range(self) -> Optional[tuple[datetime, datetime]]:
         cache_key = self._web_analytics_date_range_cache_key()
         cached_result = get_safe_cache(cache_key)
         if cached_result:
-            return (datetime.fromisoformat(cached_result["min_date"]), datetime.fromisoformat(cached_result["max_date"]))
+            return (
+                datetime.fromisoformat(cached_result["min_date"]),
+                datetime.fromisoformat(cached_result["max_date"]),
+            )
+        return None
 
-        try:
-            # Import here to avoid circular imports and only when needed
-            from posthog.hogql_queries.web_analytics.pre_aggregated.query_builder import get_stats_table
+    def _query_and_cache_date_range(self) -> Optional[tuple[datetime, datetime]]:
+        query = self._build_date_range_query()
 
-            use_v2_tables = getattr(self, "use_v2_tables", False)
-            table_name = get_stats_table(use_v2_tables)
-
-            query = parse_select(
-                """
-                SELECT
-                    min(period_bucket) as min_date,
-                    max(period_bucket) as max_date
-                FROM {table}
-                WHERE team_id = {team_id}
-                """,
-                placeholders={
-                    "table": ast.Field(chain=[table_name]),
-                    "team_id": ast.Constant(value=self.team.pk),
-                },
+        with self.timings.measure("web_analytics_date_range_query"):
+            response = execute_hogql_query(
+                query_type="web_analytics_date_range_query",
+                query=query,
+                team=self.team,
+                timings=self.timings,
+                limit_context=self.limit_context,
             )
 
-            with self.timings.measure("web_analytics_date_range_query"):
-                response = execute_hogql_query(
-                    query_type="web_analytics_date_range_query",
-                    query=query,
-                    team=self.team,
-                    timings=self.timings,
-                    limit_context=self.limit_context,
-                )
+        result = self._extract_date_range_from_response(response)
+        if result:
+            self._cache_date_range_result(result)
+        return result
 
-            if not response.results or not response.results[0] or not response.results[0][0]:
-                return None
+    def _build_date_range_query(self):
+        from posthog.hogql_queries.web_analytics.pre_aggregated.query_builder import get_stats_table
 
-            min_date, max_date = response.results[0]
-            if min_date and max_date:
-                result = (min_date, max_date)
-                # Cache result for 1 hour to avoid frequent queries
-                cache.set(
-                    cache_key,
-                    {
-                        "min_date": min_date.isoformat(),
-                        "max_date": max_date.isoformat(),
-                    },
-                    3600,  # 1 hour cache
-                )
-                return result
+        use_v2_tables = getattr(self, "use_v2_tables", False)
+        table_name = get_stats_table(use_v2_tables)
 
-        except Exception as e:
-            # Log error but don't fail the whole query
-            logger = structlog.get_logger(__name__)
-            logger.warning("Failed to get web analytics date range", error=str(e), team_id=self.team.pk)
+        return parse_select(
+            """
+            SELECT
+                min(period_bucket) as min_date,
+                max(period_bucket) as max_date
+            FROM {table}
+            WHERE team_id = {team_id}
+            """,
+            placeholders={
+                "table": ast.Field(chain=[table_name]),
+                "team_id": ast.Constant(value=self.team.pk),
+            },
+        )
 
+    def _extract_date_range_from_response(self, response) -> Optional[tuple[datetime, datetime]]:
+        if not response.results or not response.results[0] or not response.results[0][0]:
+            return None
+
+        min_date, max_date = response.results[0]
+        if min_date and max_date:
+            return (min_date, max_date)
         return None
+
+    def _cache_date_range_result(self, result: tuple[datetime, datetime]):
+        cache_key = self._web_analytics_date_range_cache_key()
+        min_date, max_date = result
+        cache.set(
+            cache_key,
+            {
+                "min_date": min_date.isoformat(),
+                "max_date": max_date.isoformat(),
+            },
+            1800,  # 30 minutes cache
+        )
+
+    def _log_date_range_error(self, error: Exception):
+        logger = structlog.get_logger(__name__)
+        logger.warning("Failed to get web analytics date range", error=str(error), team_id=self.team.pk)
 
     def _web_analytics_date_range_cache_key(self) -> str:
         use_v2_tables = getattr(self, "use_v2_tables", False)
-        return generate_cache_key(
-            f"web_analytics_date_range_{self.team.pk}_{use_v2_tables}_{self.team.timezone}"
-        )
+        return generate_cache_key(f"web_analytics_date_range_{self.team.pk}_{use_v2_tables}_{self.team.timezone}")
 
     @cached_property
     def events_session_property(self):
