@@ -227,7 +227,7 @@ class TestWebAnalyticsDateRange(ClickhouseTestMixin, APIBaseTest):
         mock_cache_set.assert_any_call(
             runner._web_analytics_date_range_cache_key(),
             expected_cache_data,
-            1800  # 30 minutes cache
+            1800,  # 30 minutes cache
         )
 
     @patch("posthog.hogql_queries.web_analytics.web_analytics_query_runner.get_safe_cache")
