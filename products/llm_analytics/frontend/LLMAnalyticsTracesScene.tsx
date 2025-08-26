@@ -14,7 +14,14 @@ import { isTracesQuery } from '~/queries/utils'
 
 import { LLMMessageDisplay } from './ConversationDisplay/ConversationMessagesDisplay'
 import { llmAnalyticsLogic } from './llmAnalyticsLogic'
-import { formatLLMCost, formatLLMLatency, formatLLMUsage, normalizeMessages, removeMilliseconds } from './utils'
+import {
+    formatLLMCost,
+    formatLLMEventTitle,
+    formatLLMLatency,
+    formatLLMUsage,
+    normalizeMessages,
+    removeMilliseconds,
+} from './utils'
 
 export function LLMAnalyticsTraces(): JSX.Element {
     const { setDates, setShouldFilterTestAccounts, setPropertyFilters, setTracesQuery } = useActions(llmAnalyticsLogic)
@@ -101,7 +108,7 @@ const TraceNameColumn: QueryContextColumnComponent = ({ record }) => {
                 className="ph-no-capture"
                 to={urls.llmAnalyticsTrace(row.id, { timestamp: removeMilliseconds(row.createdAt) })}
             >
-                {row.traceName || '–'}
+                {formatLLMEventTitle(row)}
             </Link>
         </strong>
     )
