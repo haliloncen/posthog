@@ -139,6 +139,7 @@ class TestWebAnalyticsDateRange(ClickhouseTestMixin, APIBaseTest):
             results = [[min_date, max_date]]
 
         return MockResponse()
+
     def test_web_analytics_date_range_returns_none_when_disabled(self):
         runner = self._create_web_overview_query_runner()
         result = runner.web_analytics_date_range
@@ -252,6 +253,7 @@ class TestWebAnalyticsDateRange(ClickhouseTestMixin, APIBaseTest):
     @patch("posthog.hogql_queries.web_analytics.web_analytics_query_runner.execute_hogql_query")
     def test_web_analytics_date_range_handles_empty_results(self, mock_execute_query):
         modifiers = self._setup_web_analytics_enabled_team()
+
         class MockResponse:
             results = []
 
