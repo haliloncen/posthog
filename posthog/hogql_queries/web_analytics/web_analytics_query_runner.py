@@ -512,7 +512,7 @@ WHERE
             return None
 
     def _should_use_web_analytics_tables(self) -> bool:
-        return (
+        return bool(
             self.modifiers
             and self.modifiers.useWebAnalyticsPreAggregatedTables
             and self.team.web_analytics_pre_aggregated_tables_enabled
