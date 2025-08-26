@@ -218,12 +218,17 @@ class TestWebAnalyticsDateRange(ClickhouseTestMixin, APIBaseTest):
         self.assertIsNotNone(result)
         self.assertEqual(result, (min_date, max_date))
         mock_execute_query.assert_called_once()
-        mock_cache_set.assert_called_once()
-
-        cache_call = mock_cache_set.call_args
-        self.assertEqual(cache_call[0][1]["min_date"], min_date.isoformat())
-        self.assertEqual(cache_call[0][1]["max_date"], max_date.isoformat())
-        self.assertEqual(cache_call[0][2], 1800)  # 30 minutes cache
+        
+        # Verify our date range cache was set (may be called multiple times due to other caching)
+        expected_cache_data = {
+            "min_date": min_date.isoformat(),
+            "max_date": max_date.isoformat(),
+        }
+        mock_cache_set.assert_any_call(
+            runner._web_analytics_date_range_cache_key(),
+            expected_cache_data,
+            1800  # 30 minutes cache
+        )
 
     @patch("posthog.hogql_queries.web_analytics.web_analytics_query_runner.get_safe_cache")
     def test_web_analytics_date_range_uses_cache_when_available(self, mock_get_cache):
