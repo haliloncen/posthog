@@ -218,7 +218,7 @@ class TestWebAnalyticsDateRange(ClickhouseTestMixin, APIBaseTest):
         self.assertIsNotNone(result)
         self.assertEqual(result, (min_date, max_date))
         mock_execute_query.assert_called_once()
-        
+
         # Verify our date range cache was set (may be called multiple times due to other caching)
         expected_cache_data = {
             "min_date": min_date.isoformat(),
